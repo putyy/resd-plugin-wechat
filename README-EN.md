@@ -8,7 +8,7 @@ A WeChat Channels resource plugin for [res-downloader](https://github.com/putyy/
 
 - Offers Playback capture (default), Detail capture, and Full capture.
 - Playback capture collects videos when the main player or card preview actually plays. When the active image post starts playing, all its images are captured as separate resources.
-- Captures the selected FLV live stream once its connection succeeds, with the room title, anchor name, and cover. Playback need not have started; inactive preloaded streams produce no resources.
+- Captures the FLV URL, room title, broadcaster’s name, and cover image for the active live stream. Inactive preloaded streams produce no resources.
 - Lets you select from the available download qualities.
 - Processes encrypted videos using the WASM module bundled with the plugin.
 - Supports previewing, downloading, opening, copying, and decrypting local video files.
@@ -40,10 +40,10 @@ Once published, the plugin can be installed from Plugin Management in `res-downl
 
 ## Notes
 
-- Checks res-downloader once when the player scripts load. A failed check skips reporting for that document without interrupting playback. Keep the proxy enabled during capture. Reopen Channels after updating the plugin; clear the WeChat browser cache if it still uses old scripts.
+- Keep the proxy enabled for web capture. The web player checks whether res-downloader is available when its scripts load. If the check fails, playback continues without capture on that page. Reopen Channels after updating the plugin. Clear the WeChat browser cache if it still uses old scripts.
 - Playback capture includes homepage autoplay and hover previews once they actually play. Image-post capture does not depend on background music and also supports posts without music.
 - Live recording requires FFmpeg configured in the application settings. Use Stop and Save to finish recording. Replay and recapture a stream if its URL expires.
-- Home previews and detail views of the same live room merge into one resource, shown once its metadata is available.
+- A live stream appears once the plugin receives the room information and playback URL. The home preview and detail page for the same broadcast share one resource.
 
 ## Development and Validation
 

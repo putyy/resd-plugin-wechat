@@ -38,15 +38,14 @@ function media(url, hostAPI, contentType = "video/x-flv", statusCode = 206,
 }
 const resolve = (value, hostAPI) => bridge("live-stream", value, hostAPI);
 
-test("resources require a registered stream's successful response, without a playing report", () => {
+test("an active live-stream report emits a resource without a proxy response", () => {
   for (const mime of ["video/x-flv", "audio/video", "application/octet-stream"]) {
     const hostAPI = api();
     assert.equal(media(payload.playbackUrl, hostAPI).handled, false);
-    assert.equal(resolve(payload, hostAPI).resources.length, 0);
+    const direct = resolve(payload, hostAPI);
+    assert.equal(direct.resources.length, 1);
+    assert.equal(direct.data.observed, true);
     assert.equal(bridge("live-ready", payload, hostAPI).resources.length, 0);
-    const pending = resolve(payload, hostAPI);
-    assert.equal(pending.data.observed, false);
-    assert.equal(pending.resources.length, 0);
     const result = media(payload.playbackUrl, hostAPI, mime);
     assert.equal(result.handled, true);
     assert.equal(result.resources, undefined);
@@ -62,20 +61,35 @@ test("resources require a registered stream's successful response, without a pla
   }
 });
 
-test("preloads, invalid responses and earlier loads do not create a live resource", () => {
+test("live reports preserve the source page and use a Channels Referer for preview and recording", () => {
+  const fallback = "https://channels.weixin.qq.com/web/pages/live";
+  const home = "https://channels.weixin.qq.com/web/pages/home?view=live";
+  const detail = "https://channels.weixin.qq.com:443/web/pages/live?room=sample";
+  for (const [pageUrl, expected] of [
+    [home, home],
+    [detail, detail],
+    ["https://example.com/live?room=sample", fallback],
+    ["https://channels.weixin.qq.com.example.com/live", fallback],
+    ["https://channels.weixin.qq.com:8443/live", fallback],
+    ["http://channels.weixin.qq.com/live", fallback]
+  ]) {
+    const resource = resolve({...payload, pageUrl}, api()).resources[0];
+    assert.equal(resource.source.pageUrl, pageUrl);
+    assert.equal(resource.tracks[0].headers.Referer, expected);
+    assert.equal(plugin.createDownloadPlan({resource}).inputs[0].headers.Referer, expected);
+  }
+});
+
+test("inactive preloads do not emit resources, regardless of proxy responses", () => {
   const hostAPI = api();
   bridge("live-ready", payload, hostAPI);
   media(payload.playbackUrl, hostAPI, "text/html");
   media(payload.playbackUrl, hostAPI, "video/x-flv", 404);
   media(payload.playbackUrl, hostAPI, "video/x-flv", 304);
-  assert.equal(resolve(payload, hostAPI).resources.length, 0);
-  media(payload.playbackUrl, hostAPI);
   assert.equal(resolve({...payload, active: false}, hostAPI).resources.length, 0);
   assert.equal(resolve(payload, hostAPI).resources.length, 1);
   const next = {...payload, loadId: "another-load"};
   bridge("live-ready", next, hostAPI);
-  assert.equal(resolve(next, hostAPI).resources.length, 0);
-  media(payload.playbackUrl, hostAPI);
   assert.equal(resolve(next, hostAPI).resources.length, 1);
   assert.equal(bridge("live-playing", payload, hostAPI).resources.length, 0);
 });
@@ -83,7 +97,7 @@ test("preloads, invalid responses and earlier loads do not create a live resourc
 test("invalid report data keeps generic fallback", () => {
   const hostAPI = api();
   for (const value of [{...payload, roomId: ""}, {...payload, loadId: ""}, {...payload, active: "true"},
-    {...payload, playbackUrl: "https://example.com/sample.flv"},
+    {...payload, playbackUrl: "https://example.com/sample.mp4"},
     {...payload, playbackUrl: "https://user@host.qq.com/sample.flv"},
     {...payload, pageUrl: "not-a-url"}]) {
     assert.equal(bridge("live-ready", value, hostAPI).ok, false);
@@ -91,6 +105,14 @@ test("invalid report data keeps generic fallback", () => {
   assert.equal(report(plugin, {...payload, pageUrl: "https://example.com/live"}, api(),
     {headers: {Origin: ["https://example.com"], "Content-Type": ["application/json"]}}).ok, true);
   assert.equal(media(payload.playbackUrl, hostAPI).handled, false);
+});
+
+test("a stream outside the known CDN domains is captured without registering an empty alias", () => {
+  const hostAPI = api();
+  const value = {...payload, playbackUrl: "https://example.com/sample.flv"};
+  assert.equal(bridge("live-ready", value, hostAPI).ok, true);
+  assert.equal(resolve(value, hostAPI).resources[0].tracks[0].url, value.playbackUrl);
+  assert.equal(hostAPI.correlate.find(""), null);
 });
 
 test("wxlivecdn URLs retain queries and accept default-port spellings", () => {
@@ -111,7 +133,7 @@ test("wxlivecdn URLs retain queries and accept default-port spellings", () => {
   }
 });
 
-test("home and detail qualities suppress generic duplicates without sharing response proof", () => {
+test("home and detail qualities suppress generic duplicates and share one group", () => {
   const hostAPI = api();
   const homeURL = "https://pull-m1.wxlivecdn.com:443/trtc_12345/orig_111222_nh420.flv?cdntagname=nh420&q=3";
   const detailURL = "https://pull-m1.wxlivecdn.com/trtc_12345/orig_111222_jf521.flv?cdntagname=jf521&q=4";
@@ -119,15 +141,14 @@ test("home and detail qualities suppress generic duplicates without sharing resp
   const detail = {...home, playbackUrl: detailURL, loadId: "detail-load"};
   // The home request arrives before any metadata or exact URL registration.
   assert.equal(media(homeURL, hostAPI).handled, true);
-  assert.equal(resolve(home, hostAPI).resources.length, 0);
   assert.equal(media(homeURL, hostAPI, "video/x-flv", 200, {Origin: ["https://example.com"]}).handled, false);
+  assert.equal(resolve(home, hostAPI).resources.length, 1);
   bridge("live-ready", home, hostAPI);
   media(homeURL, hostAPI);
   const first = resolve(home, hostAPI).resources[0];
   assert.equal(media(detailURL, hostAPI, "video/x-flv", 200, {}).handled, true);
   bridge("live-ready", detail, hostAPI);
-  // A response observed before this load was registered is not proof for it.
-  assert.equal(resolve(detail, hostAPI).resources.length, 0);
+  assert.equal(resolve(detail, hostAPI).resources.length, 1);
   media(detailURL, hostAPI);
   const second = resolve(detail, hostAPI).resources[0];
   assert.equal(second.groupKey, first.groupKey);
@@ -136,7 +157,8 @@ test("home and detail qualities suppress generic duplicates without sharing resp
   const otherRoom = detailURL.replace("111222", "333444");
   assert.equal(media(otherRoom, hostAPI, "video/x-flv", 200, {}).handled, false);
   assert.equal(media(detailURL, api(), "text/html", 200, {}).handled, false);
-  assert.equal(plugin.liveSession("https://pull-m1.wxlivecdn.com/other.flv?next=/trtc_12345/orig_111222_nh420.flv"), null);
+  const unrelated = "https://pull-m1.wxlivecdn.com/other.flv?next=/trtc_12345/orig_111222_nh420.flv";
+  assert.equal(media(unrelated, hostAPI).handled, false);
 });
 
 test("live injection is idempotent and preserves JavaScript syntax", () => {
@@ -186,7 +208,7 @@ function page({pending = false, failed = false, lostAck = false, active = true, 
 }
 const settle = () => new Promise(setImmediate);
 
-test("an active stream resolves after response headers while the video is still paused", async () => {
+test("an active stream report resolves while the video is still paused", async () => {
   const p = page({pending: true});
   p.player.load(); await settle(); assert.deepEqual(p.order, []);
   p.release(); await settle();
@@ -196,12 +218,9 @@ test("an active stream resolves after response headers while the video is still 
   assert.equal(p.timers.size, 0);
 });
 
-test("late responses are resolved without playing, with polling cleaned up afterward", async () => {
+test("an active stream is reported when no proxy response is observed", async () => {
   const p = page({autoResponse: false});
   p.player.load(); await settle();
-  assert.equal(p.resources.length, 0);
-  assert.equal(p.timers.size, 1);
-  media(p.stream.url, p.hostAPI); p.tick(); await settle();
   assert.equal(p.resources.length, 1);
   assert.equal(p.timers.size, 0);
 });
@@ -229,5 +248,5 @@ test("timeouts resume loading; destruction and room changes stop deferred resolu
   assert.equal(p.resources.length, 0); assert.equal(p.timers.size, 0);
   const changed = page({autoResponse: false}); changed.player.load(); await settle();
   changed.room.id = "another-room"; changed.tick(); await settle();
-  assert.equal(changed.resources.length, 0); assert.equal(changed.timers.size, 0);
+  assert.equal(changed.resources.length, 1); assert.equal(changed.timers.size, 0);
 });

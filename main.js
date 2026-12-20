@@ -145,11 +145,8 @@ function liveURLAlias(value) {
   return "wechat:live-url:" + scheme + "://" + host + (port ? ":" + port : "") + match[4];
 }
 
-// TRTC quality variants carry the same live ID in the path. This alias is
-// solely for generic suppression; response confirmation still requires the
-// exact URL so a response for one quality cannot validate another quality.
-function liveSession(value) {
-  var alias = liveURLAlias(value);
+// TRTC quality variants share a session alias to suppress duplicate captures.
+function liveSessionFromAlias(alias) {
   var match = alias && /^wechat:live-url:https?:\/\/[^/]+\/trtc_(\d{1,32})\/orig_(\d{1,32})_[A-Za-z0-9_-]{1,64}\.flv(?:\?|$)/.exec(alias);
   return match ? {id: match[2], alias: "wechat:live-session:" + match[1] + ":" + match[2]} : null;
 }
@@ -225,7 +222,7 @@ function livePayload(payload, event, api) {
       typeof payload.liveId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.liveId) ||
       typeof payload.loadId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(payload.loadId) ||
       typeof payload.active !== "boolean" ||
-      !liveURLAlias(payload.playbackUrl) ||
+      !isHTTPURL(payload.playbackUrl) || !/\.flv(?:[?#]|$)/i.test(payload.playbackUrl) ||
       !isHTTPURL(payload.pageUrl) ||
       typeof payload.title !== "string" || payload.title.length > 4096 ||
       typeof payload.author !== "string" || payload.author.length > 512 ||
@@ -241,13 +238,19 @@ function liveGroup(payload) {
 }
 
 function registerLive(payload, api) {
-  if (!api.correlate) return false;
-  var aliases = [liveURLAlias(payload.playbackUrl)];
-  var session = liveSession(payload.playbackUrl);
+  if (!api.correlate) return;
+  var alias = liveURLAlias(payload.playbackUrl);
+  if (!alias) return;
+  var aliases = [alias];
+  var session = liveSessionFromAlias(alias);
   if (session && session.id === payload.liveId) aliases.push(session.alias);
   api.correlate.register({groupKey: liveGroup(payload), trackId: "live-" + payload.loadId, role: "video",
     aliases: aliases});
-  return true;
+}
+
+function liveReferer(pageUrl) {
+  return /^https:\/\/channels\.weixin\.qq\.com(?::443)?(?:\/|$)/i.test(pageUrl) ?
+    pageUrl : "https://channels.weixin.qq.com/web/pages/live";
 }
 
 function liveResource(payload) {
@@ -256,7 +259,7 @@ function liveResource(payload) {
     title: payload.title || (payload.author ? payload.author + "的直播" : "直播 " + payload.roomId),
     coverUrl: isHTTPURL(payload.coverUrl) ? payload.coverUrl : "",
     tracks: [{id: "live-primary", role: "video", executor: "ffmpeg-hls", url: payload.playbackUrl,
-      mime: "video/x-flv", extension: ".flv", headers: {Origin: "https://channels.weixin.qq.com", Referer: payload.pageUrl}}],
+      mime: "video/x-flv", extension: ".flv", headers: {Origin: "https://channels.weixin.qq.com", Referer: liveReferer(payload.pageUrl)}}],
     requiredTracks: ["video"], capabilities: ["download", "preview", "open", "copy"],
     preview: {renderer: "video", mode: "proxy", mime: "video/x-flv", trackId: "live-primary"},
     metadata: {author: payload.author, "wechat.roomId": payload.roomId, "wechat.liveId": payload.liveId,
@@ -265,8 +268,7 @@ function liveResource(payload) {
   };
 }
 
-// The page keeps metadata locally. The host confirms successful stream headers
-// through correlation IDs; no live body or native playing event is required.
+// Register the stream before loading and report it once active, even if paused.
 function wechatLivePageBridge() {
   if (window.__resdWechatLive && window.__resdWechatLive.revision === 7) return;
   function snapshot(getRoom, getStream, loadId) {
@@ -632,13 +634,14 @@ function playbackReport(payload, pageUrl, api) {
 
 function liveReport(payload, type, api) {
   var live = livePayload(payload, type, api);
-  var alias = live && liveURLAlias(live.playbackUrl);
-  var matches = function (ref) { return ref.groupKey === liveGroup(live) && ref.trackId === "live-" + live.loadId; };
-  var claimed = live && api.correlate && (api.correlate.find(alias) || []).some(matches);
-  var accepted = !!live && (type === "live-ready" || (live.active && claimed)) && registerLive(live, api);
-  var observed = accepted && type === "live-stream" && (api.correlate.find("wechat:live-response:" + alias) || []).some(matches);
-  if (type === "live-ready" || observed || !accepted) api.log("wechat: " + type + (accepted ? " accepted" : " rejected"));
-  return {ok: !!accepted, data: {observed: !!observed}, resources: observed ? [liveResource(live)] : []};
+  if (!live || (type === "live-stream" && !live.active)) {
+    api.log("wechat: " + type + " rejected");
+    return {ok: false};
+  }
+  registerLive(live, api);
+  if (type === "live-ready") return {ok: true, data: {observed: false}, resources: []};
+  api.log("wechat: live-stream accepted");
+  return {ok: true, data: {observed: true}, resources: [liveResource(live)]};
 }
 
 function handleWechatMessage(message, api, settings) {
@@ -707,17 +710,10 @@ function onObservation(observation, api) {
       return ref.role === "video" && /^live-[A-Za-z0-9_-]{1,64}$/.test(ref.trackId);
     }) : [];
     var streamMIME = /^(?:video\/(?:x-flv|flv)|audio\/video|(?:application|binary)\/octet-stream)(?:;|$)/.test(contentType);
-    var session = liveSession(request.url);
+    var session = liveSessionFromAlias(liveAlias);
     var knownSession = session && api.correlate && (api.correlate.find(session.alias) || []).some(function (ref) {
       return ref.role === "video" && /^live-[A-Za-z0-9_-]{1,64}$/.test(ref.trackId) && endsWith(ref.groupKey, ":" + session.id);
     });
-    if (liveRefs.length && response.statusCode !== 304 && streamMIME) {
-      liveRefs.forEach(function (ref) {
-        api.correlate.register({groupKey: ref.groupKey, trackId: ref.trackId, role: ref.role,
-          aliases: ["wechat:live-response:" + liveAlias]});
-      });
-      api.log("wechat: live stream response matched");
-    }
     // Home previews can arrive before any room metadata, and can select a
     // different quality than the detail player. Claim only recognizable TRTC
     // streams with WeChat page context, not unrelated traffic on the CDN.
