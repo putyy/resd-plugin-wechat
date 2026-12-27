@@ -137,3 +137,47 @@ test("generic suppression claims player preloads without swallowing article medi
   assert.equal(response("finder.video.qq.com", "https://mp.weixin.qq.com").handled, false);
   assert.equal(response("other.qq.com", "https://example.com").handled, false);
 });
+
+test("full capture lists one Finder MP4 for multiple ranges and lets a page report enrich it", () => {
+  const pathname = "/251/20302/stodownload";
+  const base = "https://finder.video.qq.com:443" + pathname + "?fixture=media";
+  const first = base + "&_pUid_=first";
+  const second = base + "&_pUid_=second";
+  const origin = "https://channels.weixin.qq.com";
+  const refs = new Map();
+  const runtime = {...api, correlate: {
+    find: (alias) => refs.get(alias) || [],
+    register: ({aliases, ...ref}) => aliases.forEach((alias) => refs.set(alias, [ref]))
+  }};
+  const get = (url, {mode = "full", method = "GET", requestOrigin = origin, start = 0} = {}) =>
+    plugin.onObservation({
+      stage: "response", settings: {captureMode: mode},
+      request: {host: "finder.video.qq.com:443", path: pathname, url, method, headers: {Origin: [requestOrigin]}},
+      response: {statusCode: 206, contentType: "video/mp4", headers: {
+        "Content-Length": ["262144"], "Content-Range": [`bytes ${start}-${start + 262143}/5920708`]
+      }}
+    }, runtime);
+
+  assert.equal(get(first, {mode: "playback"}).resources, undefined);
+  assert.equal(get(first, {mode: "detail"}).resources, undefined);
+  assert.equal(get(first, {method: "HEAD"}).resources, undefined);
+  assert.equal(get(first, {requestOrigin: "https://mp.weixin.qq.com"}).resources, undefined);
+
+  const captured = get(first);
+  assert.equal(captured.handled, true);
+  assert.equal(captured.resources.length, 1);
+  const resource = captured.resources[0];
+  assert.equal(resource.tracks[0].url, first);
+  assert.equal(resource.tracks[0].size, 5920708);
+  assert.deepEqual(Array.from(resource.capabilities), ["open", "copy"]);
+  assert.equal(get(second, {start: 262144}).resources, undefined);
+  assert.notEqual(get(second + "&quality=hd").resources[0].groupKey, resource.groupKey);
+
+  const [enriched] = plugin.playbackReport({
+    event: "playing", feedId: "fixture", playbackUrl: second.replace(":443", ""),
+    objectDesc: {description: "Fixture video", media: [{mediaType: 4, url: first}]}
+  }, origin + "/web/pages/feed", runtime);
+  assert.equal(enriched.groupKey, resource.groupKey);
+  assert.equal(enriched.title, "Fixture video");
+  assert.ok(enriched.capabilities.includes("download"));
+});

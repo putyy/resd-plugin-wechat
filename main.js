@@ -627,7 +627,16 @@ function injectWechatImageHook(body, api) {
 function playbackReport(payload, pageUrl, api) {
   var resources = mediaResources(payload, pageUrl, api);
   if (api.correlate) resources.forEach(function (resource) {
-    api.correlate.register({groupKey: resource.groupKey, trackId: resource.tracks[0].id, role: resource.tracks[0].role, aliases: [resource.tracks[0].url]});
+    var track = resource.tracks[0];
+    var alias = track.role === "video" ? finderVideoAlias(track.url) : "";
+    if (alias) {
+      var observed = (api.correlate.find(alias) || []).find(function (ref) {
+        return ref.groupKey.indexOf("wechat:video:cdn:") === 0;
+      });
+      if (observed) resource.groupKey = observed.groupKey;
+    }
+    api.correlate.register({groupKey: resource.groupKey, trackId: track.id, role: track.role,
+      aliases: alias && alias !== track.url ? [track.url, alias] : [track.url]});
   });
   return resources;
 }
@@ -687,6 +696,45 @@ function handleWechatRequest(request, api, settings) {
   catch (error) { api.log("wechat: report rejected: invalid request data"); return reply(400, {ok: false}); }
 }
 
+function finderVideoAlias(url) {
+  if (!isHTTPURL(url)) return "";
+  var match = /^https:\/\/finder\.video\.qq\.com(?::443)?(\/(?:[^?#]*\/)?stodownload)(?:\?([^#]*))?(?:#.*)?$/i.exec(url);
+  if (!match) return "";
+  // The player assigns a fresh _pUid_ to each request for the same media.
+  var query = (match[2] || "").split("&").filter(function (parameter) {
+    return parameter && !/^_pUid_(?:=|$)/.test(parameter);
+  }).join("&");
+  return "https://finder.video.qq.com" + match[1] + (query ? "?" + query : "");
+}
+
+function finderVideoResource(request, response, alias, api) {
+  // A compact, stable key keeps concurrent responses in the same catalog group.
+  var forward = 0x811c9dc5;
+  var backward = 0x9e3779b9;
+  for (var index = 0; index < alias.length; index++) {
+    forward = Math.imul(forward ^ alias.charCodeAt(index), 0x01000193);
+    backward = Math.imul(backward ^ alias.charCodeAt(alias.length - index - 1), 0x01000193);
+  }
+  var groupKey = "wechat:video:cdn:" + (forward >>> 0).toString(16) + ":" + (backward >>> 0).toString(16);
+  var headers = response.headers || {};
+  var match = response.statusCode === 206 ?
+    /^bytes \d+-\d+\/(\d+)$/.exec(firstHeader(headers, "Content-Range")) :
+    /^(\d+)$/.exec(firstHeader(headers, "Content-Length"));
+  var size = match ? Number(match[1]) : 0;
+  if (api.correlate) {
+    api.correlate.register({groupKey: groupKey, trackId: "video-primary", role: "video", aliases: [alias]});
+  }
+  return {
+    groupKey: groupKey,
+    kind: "media.video",
+    tracks: [{id: "video-primary", role: "video", url: request.url, mime: "video/mp4",
+      extension: ".mp4", size: Number.isSafeInteger(size) ? size : 0}],
+    requiredTracks: ["video"],
+    capabilities: ["open", "copy"],
+    source: {domain: "finder.video.qq.com"}
+  };
+}
+
 function onObservation(observation, api) {
   var request = observation.request;
   var response = observation.response;
@@ -724,14 +772,19 @@ function onObservation(observation, api) {
   var mediaResponse = contentType.indexOf("video/") === 0 ||
     (/^(application|binary)\/octet-stream(?:;|$)/.test(contentType) && /(?:\/20302\/|\/stodownload|\.mp4$)/i.test(path));
   if (mediaResponse && (host === "qq.com" || endsWith(host, ".qq.com"))) {
-    var origin = firstHeader(request.headers, "Origin");
-    var referer = firstHeader(request.headers, "Referer");
-    var channelContext = /^https:\/\/channels\.weixin\.qq\.com(?::443)?(?:\/|$)/i.test(origin) ||
-      /^https:\/\/channels\.weixin\.qq\.com(?::443)?\//i.test(referer);
-    var known = api.correlate && (api.correlate.find(request.url) || []).length > 0;
+    var headers = request.headers || {};
+    var channelContext = isWechatPageRequest(request);
+    var alias = host === "finder.video.qq.com" ? finderVideoAlias(request.url) : "";
+    var known = api.correlate && ((api.correlate.find(request.url) || []).length > 0 ||
+      (alias && alias !== request.url && (api.correlate.find(alias) || []).length > 0));
+    // HTTP cannot distinguish an active player from a preloading player.
+    if (mode === "full" && channelContext && alias && !known &&
+        request.method === "GET" && /^video\/mp4(?:;|$)/.test(contentType)) {
+      return {decision: "continue", handled: true, resources: [finderVideoResource(request, response, alias, api)]};
+    }
     // Finder's headerless media traffic is also used by the WeChat desktop
     // player. Keep its existing suppression when no page context is supplied.
-    var headerlessFinder = host === "finder.video.qq.com" && !origin && !referer;
+    var headerlessFinder = host === "finder.video.qq.com" && !firstHeader(headers, "Origin") && !firstHeader(headers, "Referer");
     return {decision: "continue", handled: channelContext || known || headerlessFinder};
   }
 
