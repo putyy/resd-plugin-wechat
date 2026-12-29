@@ -38,6 +38,19 @@ function captureMode(settings) {
   return mode === "detail" || mode === "full" ? mode : "playback";
 }
 
+// Shared with the injected bridge. Finder chooses the player by the post's
+// FeedMediaType (2 = images, 4 = video, 9 = live), not by individual slides.
+function wechatPostMedia(description, item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  var type = Number(description.mediaType || item.mediaType);
+  if (type === 4) return {type: type, url: item.url};
+  if (type !== 2) return null;
+  // Match feedImages: the thumbnail has its own URL and size.
+  var url = item.url || item.thumbUrl;
+  return {type: type, url: typeof url === "string" ? url.replace(/^http:\/\//i, "https://") : "",
+    thumbnail: !item.url};
+}
+
 function mediaResources(payload, pageUrl, api) {
   var description = payload && typeof payload === "object" && !Array.isArray(payload) ? payload.objectDesc : null;
   if (!payload || ["playing", "image-playing", "detail", "media"].indexOf(payload.event) < 0 || typeof payload.feedId !== "string" ||
@@ -57,12 +70,12 @@ function mediaResources(payload, pageUrl, api) {
 
   var resources = [];
   for (var index = 0; index < media.length; index++) {
-    var item = media[index] || {};
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    var isImage = Number(item.mediaType) === 9 || Number(description.mediaType) === 9;
-    if ((playing && (isImage || !isHTTPURL(item.url))) || (payload.event === "image-playing" && !isImage) ||
-        (!isImage && Number(item.mediaType) !== 4 && Number(description.mediaType) !== 4)) continue;
-    var rawUrl = playing ? payload.playbackUrl :
+    var item = media[index];
+    var source = wechatPostMedia(description, item);
+    if (!source) continue;
+    var isImage = source.type === 2;
+    if ((playing && (isImage || !isHTTPURL(item.url))) || (payload.event === "image-playing" && !isImage)) continue;
+    var rawUrl = isImage ? source.url : playing ? payload.playbackUrl :
       (typeof item.url === "string" ? item.url + (typeof item.urlToken === "string" ? item.urlToken : "") : "");
     if (!isHTTPURL(rawUrl)) continue;
     var specs = normalizeWechatSpecs(item.spec);
@@ -100,7 +113,7 @@ function mediaResources(payload, pageUrl, api) {
         data: {options: {seed: item.decodeKey}}
       });
     }
-    var size = Number(item.fileSize);
+    var size = source.thumbnail ? 0 : Number(item.fileSize);
     if (!isFinite(size) || size < 0 || Math.floor(size) !== size || size > 9007199254740991) size = 0;
     resources.push({
       groupKey: groupKey,
@@ -363,23 +376,47 @@ function wechatLivePageBridge() {
   window.__resdWechatLive = {revision: 7, bind: bind};
 }
 
+// Restrict edits to one unambiguous component and one matching call.
+function uniqueMatch(pattern, text) {
+  var match = pattern.exec(text);
+  return match && !pattern.exec(text) ? match : null;
+}
+
+function escapeIdentifier(value) {
+  return value.replace(/\$/g, "\\$");
+}
+
+function componentRange(body, tag) {
+  var start = body.indexOf(tag);
+  if (start < 0 || start !== body.lastIndexOf(tag)) return null;
+  var tail = body.slice(start + tag.length);
+  var end = /(?:__name:"|name:"[$\w]+",(?:components|props):|\},\d+:function\()/.exec(tail);
+  return {start: start, text: body.slice(start, end ? start + tag.length + end.index : body.length)};
+}
+
 function injectWechatLiveHooks(body, target, api) {
   var marker = "/* resd-wechat-stream:" + target + " */";
   if (body.indexOf(marker) >= 0) return body;
   var id = "[$A-Z_a-z][$\\w]*", changed = body;
   if (target === "live") {
-    var start = body.indexOf('name:"FlvCorePlayer"');
-    var section = start < 0 ? "" : body.slice(start);
-    var setup = new RegExp("setup\\((" + id + "),\\{emit:" + id + "\\}\\)\\{").exec(section);
-    // Resolve this build's room-store export instead of hardcoding its local alias.
-    var storeImport = new RegExp("\\bby as (" + id + ")\\b").exec(body);
-    var room = storeImport && new RegExp("(" + id + ")=" + storeImport[1].replace(/\$/g, "\\$") + "\\(\\)").exec(section);
-    var video = new RegExp("(" + id + ")\\.value\\.addEventListener\\(\"playing\",").exec(section);
-    var load = new RegExp("(" + id + ")\\.value\\.load\\(\\)").exec(section);
-    if (setup && room && video && load) {
-      var bind = 'window.__resdWechatLive.bind(' + load[1] + '.value,function(){return ' + room[1] +
-        '},function(){return ' + setup[1] + '.stream},function(){return ' + video[1] + '.value}),';
-      changed = body.slice(0, start + load.index) + bind + body.slice(start + load.index);
+    var component = componentRange(body, 'name:"FlvCorePlayer"');
+    var section = component ? component.text : "";
+    var setup = /setup\(([$\w]+),\{[^{}]*\}\)\{/.exec(section);
+    var room = uniqueMatch(/feedid:([$\w]+)\.activeRoomId\b/g, section);
+    var attach = uniqueMatch(/([$\w]+)\.value\.attachMediaElement\(([$\w]+)\.value\)/g, section);
+    var load = uniqueMatch(/([$\w]+)\.value\.load\(\)/g, section);
+    if (setup && room && attach && load && attach[1] === load[1] && attach.index < load.index) {
+      var before = section.slice(setup.index, load.index);
+      var store = escapeIdentifier(room[1]);
+      var declared = new RegExp("(?:const |let |,)" + store + "=(?:" + id + "|\\(0," + id + "\\." + id + "\\))\\(\\)[,;]");
+      if (declared.test(before) && section.indexOf("=>" + room[1] + ".liveId") >= 0 &&
+          before.indexOf(setup[1] + ".stream.url") >= 0 &&
+          before.indexOf(attach[2] + '.value.addEventListener("playing",') >= 0) {
+        var bind = 'window.__resdWechatLive.bind(' + load[1] + '.value,function(){return ' + room[1] +
+          '},function(){return ' + setup[1] + '.stream},function(){return ' + attach[2] + '.value}),';
+        var offset = component.start + load.index;
+        changed = body.slice(0, offset) + bind + body.slice(offset);
+      }
     }
   } else if (target === "live-preview") {
     // The preview passes its own room getter to the shared FLV player helper.
@@ -479,42 +516,57 @@ function wechatPlaybackPageBridge() {
   window.__resdWechatPlayback = {revision: 4, report: report, listener: listener};
 }
 
+function patchMainPlayer(section) {
+  var id = "[$A-Z_a-z][$\\w]*";
+  var setup = /setup\(([$\w]+),\{expose:[$\w]+,emit:([$\w]+)\}\)\{/.exec(section);
+  if (!setup) return section;
+  // Follow the event through the player listener to the site's emit call.
+  // A transpiler may lower optional chaining into a temporary reference.
+  var loop = uniqueMatch(/\.forEach\(([$\w]+)=>\{(?:var ([$\w]+);\(\2=)?([$\w]+)\.value(?:\?\.|\)==null\|\|\2\.)on\(\1,\(\)=>\{/g, section);
+  if (!loop || loop.index < setup.index) return section;
+  var before = section.slice(setup.index, loop.index);
+  var start = loop.index + loop[0].length;
+  var callback = section.slice(start, start + 4096);
+  var event = escapeIdentifier(loop[1]), player = escapeIdentifier(loop[3]);
+  // Older builds pause in the ternary's else branch. Newer builds pause
+  // and return before the guarded emit. Keep the report inside that guard.
+  var pause = "(?:\\(" + id + "=)?" + player + "\\.value(?:\\?\\.|\\)==null\\|\\|" + id + "\\.)pause\\(\\)";
+  var forward = uniqueMatch(new RegExp(",(" + id + ")\\(" + event + "\\)\\)(?::" + pause +
+    "\\)|(\\}))\\}\\)\\}\\)", "g"), callback);
+  if (!forward) return section;
+  var branch = callback.slice(0, forward.index);
+  var refs = uniqueMatch(/feedId:([$\w]+)\.feed\.id,spec:(?:\([$\w]+=)?([$\w]+)\.value\.spec\b/g, branch);
+  if (forward[2] && (!refs || !new RegExp('if\\(' + event + '==="play"&&\\(' + id + '\\.value\\|\\|!' +
+      escapeIdentifier(refs[1]) + '\\.active\\|\\|(' + id + ')===(' + id + ')\\)\\)\\{' +
+      pause + ';return\\}\\1!==\\2&&\\(').test(branch))) return section;
+  var video = uniqueMatch(/\.video\(([$\w]+)\.value,/g, section);
+  function alias(local, original) {
+    return local === original || new RegExp("(?:const |let |,)" + escapeIdentifier(local) + "=" +
+      escapeIdentifier(original) + "[,;]").test(before);
+  }
+  if (!refs || !alias(refs[1], setup[1]) || !alias(forward[1], setup[2]) ||
+      branch.indexOf('"playing"') < 0 || branch.indexOf(refs[1] + ".active") < 0 ||
+      !new RegExp("(?:const |let |,)" + escapeIdentifier(refs[2]) + "=(?:" + id +
+        "|\\(0," + id + "\\.computed\\))\\(\\(\\)=>").test(before)) return section;
+  var call = forward[1] + "(" + loop[1] + ")";
+  var position = start + forward.index + 1;
+  var report = '(' + loop[1] + '==="playing"&&' + refs[1] + '.active&&window.__resdWechatPlayback.report(' +
+    refs[1] + '.feed,' + refs[2] + '.value.url,' + (video ? video[1] + ".value" : "null") +
+    ',' + loop[3] + '.value),' + call + ')';
+  return section.slice(0, position) + report + section.slice(position + call.length);
+}
+
 function injectWechatHooks(body, target, api) {
   var marker = "/* resd-wechat-playing:" + target + " */";
   if (body.indexOf(marker) >= 0) return body;
-  var component = target === "main" ? "VideoPlayer" : "Preview";
-  var start = body.indexOf('__name:"' + component + '"');
-  if (start < 0) {
-    api.log("wechat: " + target + " player component did not match");
-    return body;
-  }
-  var end = body.indexOf('__name:"', start + 8);
-  if (end < 0) end = body.length;
-  var section = body.slice(start, end);
+  var component = componentRange(body, target === "main" ? '__name:"VideoPlayer"' : '__name:"Preview"');
+  if (!component) return body;
+  var start = component.start, section = component.text, end = start + section.length;
   var identifier = "[$A-Z_a-z][$\\w]*";
-  var setup = new RegExp("setup\\((" + identifier + "),\\{emit:" + identifier + "\\}\\)\\{").exec(section);
+  var setup = /setup\(([$\w]+),\{emit:[$\w]+\}\)\{/.exec(section);
   var changed = section;
-  if (setup && target === "main") {
-    var eventList = '["loadstart","loadedmetadata","durationchange","progress","canplaythrough","play","playing","timeupdate","waiting","pause","seeking","ratechange","ended"]';
-    var eventStart = section.indexOf(eventList + ".forEach(");
-    var url = new RegExp("\\b(" + identifier + ")=" + identifier + "\\(\\(\\)=>\\{(?:var [^;]+;)?const\\{feed:").exec(section);
-    var video = new RegExp("\\.video\\((" + identifier + ")\\.value,").exec(section);
-    if (eventStart >= 0 && url && video) {
-      var events = section.slice(eventStart);
-      var loop = new RegExp("\\.forEach\\((" + identifier + ")=>\\{").exec(events);
-      if (loop) {
-        var event = loop[1].replace(/\$/g, "\\$");
-        var player = new RegExp("\\(" + identifier + "=(" + identifier + ")\\.value\\)==null\\|\\|" + identifier + "\\.on\\(" + event + ",").exec(events);
-        var forward = new RegExp("(" + identifier + ")\\(" + event + "\\)\\)\\}\\)\\}\\)").exec(events);
-        if (forward && player) {
-          var call = forward[1] + "(" + loop[1] + ")";
-          var position = eventStart + forward.index;
-          var report = '(' + loop[1] + '==="playing"&&' + setup[1] + '.active&&window.__resdWechatPlayback.report(' +
-            setup[1] + '.feed,' + url[1] + '.value.url,' + video[1] + '.value,' + player[1] + '.value),' + call + ')';
-          changed = section.slice(0, position) + report + section.slice(position + call.length);
-        }
-      }
-    }
+  if (target === "main") {
+    changed = patchMainPlayer(section);
   } else if (setup && target === "preview") {
     var preview = new RegExp("(" + identifier + ")\\.value\\?[^?]{0,80}\\{key:0,src:(" + identifier + ")\\.value,url:\\2\\.value,seed:").exec(section);
     var handlers = /onPlay:[$\w]+,onPause:[$\w]+,onSeeking:[$\w]+,onLoadeddata:[$\w]+,onNetworkError:[$\w]+/.exec(section);
@@ -536,7 +588,7 @@ function injectWechatHooks(body, target, api) {
 
 // Shared by the model getter, detail response and image player. Read raw
 // objectDesc only: accessing feed.media here would re-enter the getter hook.
-function wechatObjectPageBridge() {
+function wechatObjectPageBridge(postMedia) {
   if (window.__resdWechatObjects) return;
   var sent = new Map();
   function report(feed, event) {
@@ -545,16 +597,19 @@ function wechatObjectPageBridge() {
       var feedId = String(feed && feed.id || "");
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(feedId) || !description ||
           !Array.isArray(description.media) || !description.media.length || description.media.length > 128) return;
-      if (!description.media.some(function (item) {
-        var type = Number(item && item.mediaType || description.mediaType);
-        return item && (type === 4 || type === 9) && typeof item.url === "string" && /^https?:\/\//i.test(item.url);
+      var sources = description.media.map(function (item) { return postMedia(description, item); });
+      if (!sources.some(function (source) {
+        return source && typeof source.url === "string" && /^https?:\/\//i.test(source.url);
       })) return;
       var payload = {event: event, feedId: feedId, pageUrl: location.href, createtime: feed.createtime,
         objectDesc: {description: String(description.description || "").slice(0, 4096),
           mediaType: description.mediaType,
-          media: description.media.map(function (item) {
-            item = item || {};
-            return {mediaType: item.mediaType || description.mediaType, url: item.url, urlToken: item.urlToken,
+          media: description.media.map(function (item, index) {
+            var source = sources[index];
+            if (!source) return null;
+            if (source.type === 2) return {mediaType: 2, url: source.url, fileSize: source.thumbnail ? 0 : item.fileSize,
+              coverUrl: item.fullCoverUrl || item.coverUrl || item.fullThumbUrl || item.thumbUrl || source.url};
+            return {mediaType: source.type, url: item.url, urlToken: item.urlToken,
               decodeKey: item.decodeKey, fileSize: item.fileSize,
               coverUrl: item.fullCoverUrl || item.coverUrl || item.fullThumbUrl || item.thumbUrl,
               spec: (Array.isArray(item.spec) ? item.spec : []).slice(0, 64).concat(
@@ -579,25 +634,101 @@ function wechatObjectPageBridge() {
 }
 
 function objectBridgeSource() {
-  return "\n(" + installWechatSender.toString() + ")();\n(" + wechatObjectPageBridge.toString() + ")();\n";
+  return "\n(" + installWechatSender.toString() + ")();\n(" + wechatObjectPageBridge.toString() +
+    ")(" + wechatPostMedia.toString() + ");\n";
+}
+
+// The detail store uses the same setter for local cache, related items and
+// newly loaded objects. Insert after the guard rejecting a stale route.
+function patchFeedSelection(body) {
+  var cache = uniqueMatch(/\.feedObjectCacheQueue\.get\([$\w]+\)/g, body);
+  if (!cache || body.indexOf("checkStoreData:") < 0 || body.indexOf("resetCommentDetail:") < 0) return body;
+  var offset = Math.max(0, cache.index - 10000);
+  var before = body.slice(offset, cache.index);
+  var setter = uniqueMatch(/async function ([$\w]+)\(([$\w]+)\)\{(?:var [^;{}]+;)?if\((?:\(\d+,[$\w]+\.\w+\)|[$\w]+)\("oid"\)&&\2\.id!==[$\w]+\(\)\)return;/g, before);
+  if (!setter) return body;
+  var position = offset + setter.index + setter[0].length;
+  var assign = body.slice(position, position + 350);
+  var call = new RegExp("(?:,|\\()" + escapeIdentifier(setter[1]) + "\\(([$\\w]+)\\),");
+  if (assign.indexOf("sessionBuffer") < 0 || assign.indexOf("..." + setter[2]) < 0 ||
+      !call.test(body.slice(cache.index, cache.index + 300))) return body;
+  return body.slice(0, position) + 'window.__resdWechatObjects.report(' + setter[2] + ',"detail");' + body.slice(position);
+}
+
+// In the immersive view the selected object has already passed the site's
+// response and id checks. Neither the raw reply nor its recommendations qualify.
+function patchHomeSelection(body) {
+  var selection = uniqueMatch(/,\{source:"feed_lab"\}\),/g, body);
+  if (!selection) return body;
+  var before = body.slice(Math.max(0, selection.index - 2200), selection.index);
+  var validated = uniqueMatch(/const ([$\w]+)=([$\w]+)\.data\.object;if\(([$\w]+)&&\1\.id&&\1\.id!==\3\)return;const ([$\w]+)=(?:\(0,[$\w]+\.\w+\)|[$\w]+)\(\2,\3\);/g, before);
+  if (!validated || before.indexOf(".finderGetCommentDetail(") < 0 ||
+      before.indexOf(".updateDetail(" + validated[4] + ")") < 0 ||
+      before.indexOf(".applyDetailStatus(" + validated[2] + ")") < 0) return body;
+  var position = selection.index + selection[0].length;
+  var feed = validated[4];
+  return body.slice(0, position) + feed + '&&window.__resdWechatObjects.report(' + feed + ',"detail"),' + body.slice(position);
+}
+
+// FlowFeed keeps adjacent posts mounted. Reuse its Vue watch binding so the
+// initial selection, a reused card and a late media URL are all observed.
+function patchFlowSelection(body) {
+  var component = componentRange(body, '__name:"FlowFeed"');
+  if (!component) return body;
+  var section = component.text;
+  var setup = /setup\(([$\w]+),\{emit:[$\w]+\}\)\{const ([$\w]+)=\1,/.exec(section);
+  var watch = uniqueMatch(/;([$\w]+)\(\(\)=>([$\w]+)\.active,[$\w]+=>\{/g, section);
+  if (!setup || !watch || watch[2] !== setup[2] || watch.index < setup.index ||
+      section.indexOf(watch[1] + "(()=>" + watch[2] + ".feed.videoUrl,") < 0 ||
+      section.indexOf('ref_key:"videoPlayerRef"') < 0) return body;
+  var position = component.start + watch.index + 1;
+  var selected = watch[2] + ".active&&" + watch[2] + ".feed";
+  var hook = watch[1] + "([()=>" + selected + ",()=>" + selected + ".videoUrl]," +
+    '([post])=>{if(post)window.__resdWechatObjects.report(post,"detail")},{immediate:true});';
+  return body.slice(0, position) + hook + body.slice(position);
 }
 
 function injectWechatObjectHooks(body, mode, api) {
   var marker = "/* resd-wechat-objects */";
   if (body.indexOf(marker) >= 0) return body;
-  var next = body;
-  if (mode === "full") {
-    next = next.replace(/get\s*media\(\)\{/g,
-      'get media(){window.__resdWechatObjects.report(this,"media");');
-    api.log("wechat: media getter hook " + (next !== body ? "installed" : "did not match"));
+  var changed = body;
+  if (mode === "playback") return body;
+  if (mode === "detail" && body.indexOf('__name:"FlowFeed"') >= 0) {
+    changed = patchFlowSelection(body);
+    api.log("wechat: flow selection hook " + (changed !== body ? "installed" : "did not match"));
   }
-  var changed = next.replace(/async\s*finderGetCommentDetail\((\w+)\)\s*\{return(.*?)\s*}\s*async/g,
-    function (_, argument, expression) {
-      return "async finderGetCommentDetail(" + argument + "){var resdDetail=await " + expression +
-        ';if(resdDetail&&resdDetail.data&&resdDetail.data.object){window.__resdWechatObjects.report(resdDetail.data.object,"detail");}' +
-        "return resdDetail;}async";
-    });
-  api.log("wechat: detail hook " + (changed !== next ? "installed" : "did not match"));
+  if (body.indexOf("feedObjectCacheQueue.get(") >= 0) {
+    var detail = patchFeedSelection(changed);
+    api.log("wechat: detail selection hook " + (detail !== changed ? "installed" : "did not match"));
+    changed = detail;
+  }
+  if (body.indexOf('source:"feed_lab"') >= 0) {
+    var home = patchHomeSelection(changed);
+    api.log("wechat: immersive selection hook " + (home !== changed ? "installed" : "did not match"));
+    changed = home;
+  }
+  if (mode === "full") {
+    // ImagePlayer renders feedImages without necessarily reading feed.media.
+    var images = uniqueMatch(/get\s+feedImages\(\)\s*\{/g, changed);
+    if (images) {
+      var start = images.index + images[0].length;
+      var imageModel = changed.slice(start, start + 512).split("}")[0];
+      if (imageModel.indexOf("this.isImage") >= 0 && imageModel.indexOf("this.objectDesc") >= 0 &&
+          imageModel.indexOf(".thumbUrl") >= 0) {
+        changed = changed.slice(0, start) + 'if(this.isImage)window.__resdWechatObjects.report(this,"media");' + changed.slice(start);
+        api.log("wechat: image getter hook installed");
+      }
+    }
+    var getter = uniqueMatch(/get\s+media\(\)\s*\{/g, changed);
+    if (getter) {
+      var at = getter.index + getter[0].length;
+      var model = changed.slice(at, at + 1024);
+      if (model.indexOf("this.objectDescMedia") >= 0 && model.indexOf("this.attachmentList") >= 0) {
+        changed = changed.slice(0, at) + 'window.__resdWechatObjects.report(this,"media");' + changed.slice(at);
+        api.log("wechat: media getter hook installed");
+      }
+    }
+  }
   return changed === body ? body : marker + objectBridgeSource() + changed;
 }
 
@@ -735,7 +866,7 @@ function onObservation(observation, api) {
     return {decision: "continue", handled: channelContext || known || headerlessFinder};
   }
 
-  if (response.truncated) return {decision: "continue"};
+  if (response.truncated || response.statusCode !== 200) return {decision: "continue"};
   var body = response.body || "";
   var changed = false;
   var suffix = ".js?v=" + cacheVersion + "\"";
@@ -745,35 +876,29 @@ function onObservation(observation, api) {
     body = pageBody;
   }
 
-  if (endsWith(host, "res.wx.qq.com")) {
+  if (host === "res.wx.qq.com") {
     if (endsWith(request.url, ".js?v=" + cacheVersion)) {
       var dependencyBody = body.split(".js\"").join(suffix);
       changed = changed || dependencyBody !== body;
       body = dependencyBody;
     }
-    var target = path.indexOf("/FinderHome.publish") >= 0 ? "main" :
-      path.indexOf("/AuthorObjectCard.vue_vue_type_style_index_1_lang.publish") >= 0 ? "preview" : "";
-    if (target && mode !== "detail" && !response.truncated) {
-      var injected = injectWechatHooks(body, target, api);
-      changed = changed || injected !== body;
-      body = injected;
-    }
-    if (target === "main" && mode !== "detail") {
-      var imageInjected = injectWechatImageHook(body, api);
-      changed = changed || imageInjected !== body;
-      body = imageInjected;
-    }
-    if (mode !== "playback" && path.indexOf("/virtual_svg-icons-register.publish") >= 0) {
-      var objectInjected = injectWechatObjectHooks(body, mode, api);
-      changed = changed || objectInjected !== body;
-      body = objectInjected;
-    }
-    var liveTarget = path.indexOf("/useViewportProbe.publish") >= 0 ? "live" :
-      path.indexOf("/LiveStatBox.publish") >= 0 ? "live-preview" : "";
-    if (liveTarget) {
-      var liveInjected = injectWechatLiveHooks(body, liveTarget, api);
-      changed = changed || liveInjected !== body;
-      body = liveInjected;
+    // Chunks may be renamed, split or combined. Only inspect Finder JS.
+    if (path.indexOf("/web/web-finder/res/js/") >= 0 && endsWith(path, ".js")) {
+      var original = body;
+      if (mode !== "playback" && (body.indexOf("resetCommentDetail:") >= 0 ||
+          (mode === "detail" && body.indexOf('__name:"FlowFeed"') >= 0) ||
+          body.indexOf('source:"feed_lab"') >= 0 || (mode === "full" &&
+            (body.indexOf("this.objectDescMedia") >= 0 || body.indexOf("get feedImages") >= 0)))) {
+        body = injectWechatObjectHooks(body, mode, api);
+      }
+      if (mode !== "detail") {
+        if (body.indexOf('__name:"VideoPlayer"') >= 0) body = injectWechatHooks(body, "main", api);
+        if (body.indexOf('__name:"Preview"') >= 0) body = injectWechatHooks(body, "preview", api);
+        if (body.indexOf('__name:"ImagePlayer"') >= 0) body = injectWechatImageHook(body, api);
+      }
+      if (body.indexOf('name:"FlvCorePlayer"') >= 0) body = injectWechatLiveHooks(body, "live", api);
+      if (body.indexOf('emits:["preview-end","error-or-end"]') >= 0) body = injectWechatLiveHooks(body, "live-preview", api);
+      changed = changed || body !== original;
     }
   }
 

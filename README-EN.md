@@ -19,7 +19,7 @@ Once published, the plugin can be installed from Plugin Management in `res-downl
 
 ## Settings
 
-- **Capture mode**: Playback capture waits for video or image-post playback. Detail capture collects media when post details arrive, without requiring playback. Full capture combines page media objects, details, and playback; it may include recommended or preloaded posts but does not turn pages automatically. Live capture is independent of this setting. Reopen Channels after switching.
+- **Capture mode**: Playback capture waits for video or image-post playback. Detail capture collects the post selected in the standard or immersive detail view, including cached posts. Playback is optional. Full capture combines page media objects, details, and playback; it may include recommended or preloaded posts but does not turn pages automatically. Live capture is independent of this setting. Reopen Channels after switching.
 - **Download quality**: Ordinary videos offer Default, High, Medium, and Low. High ranks reported variants by resolution, then bitrate, including available HDR variants; entries without ranking data retain their reported order. Displayed sizes retain the interface value and may differ from downloaded sizes. Images and live streams retain their current URLs.
 - **Enable logging**: Disabled by default. Logs player injection results and data validation failures.
 

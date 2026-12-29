@@ -1,0 +1,19 @@
+{
+  "observation": {
+    "stage": "request",
+    "settings": {"captureMode": "playback"},
+    "request": {
+      "method": "POST",
+      "host": "channels.weixin.qq.com",
+      "url": "https://channels.weixin.qq.com/res-downloader/wechat",
+      "path": "/res-downloader/wechat",
+      "headers": {"Content-Type": ["application/json"], "Origin": ["https://channels.weixin.qq.com"]},
+      "body": "{\"event\":\"image-playing\",\"feedId\":\"sample-gallery\",\"pageUrl\":\"https://channels.weixin.qq.com/web/pages/home\",\"objectDesc\":{\"mediaType\":2,\"media\":[{\"url\":\"https://example.com/one.webp\"},{\"thumbUrl\":\"http://example.com/two.jpg\"}]}}"
+    }
+  },
+  "expected": {
+    "decision": "stop",
+    "resourceCount": 2,
+    "resourceUrls": ["https://example.com/one.webp", "https://example.com/two.jpg"]
+  }
+}

@@ -3,9 +3,9 @@
     "stage": "response",
     "request": {
       "method": "GET",
-      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/useViewportProbe.publish.example.js",
+      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/room.example.js",
       "host": "res.wx.qq.com",
-      "path": "/t/wx_fed/finder/web/web-finder/res/js/useViewportProbe.publish.example.js",
+      "path": "/t/wx_fed/finder/web/web-finder/res/js/room.example.js",
       "headers": {}
     },
     "response": {
@@ -16,7 +16,10 @@
         ]
       },
       "contentType": "application/javascript",
-      "body": "import{by as getRoom}from\"./virtual_svg-icons-register.publish.example.js\";const definition=component({name:\"FlvCorePlayer\",props:{stream:{}},setup(props,{emit:emit}){const room=getRoom(),video=ref(native),player=ref(instance);video.value.addEventListener(\"playing\",()=>emit(\"playing\"));player.value.load();return{room}}});"
+      "body": "const definition=component({name:\"FlvCorePlayer\",props:{stream:{}},setup(props,{emit:notify}){const room=useRoom(),video=ref(native),player=ref(instance),id=computed(()=>room.liveId);if(props.stream.url){player.value.attachMediaElement(video.value),video.value.addEventListener(\"playing\",()=>notify(\"playing\")),player.value.load()}return{feedid:room.activeRoomId,liveid:id.value}}});"
+    },
+    "settings": {
+      "captureMode": "playback"
     }
   },
   "expected": {

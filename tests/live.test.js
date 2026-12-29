@@ -250,3 +250,13 @@ test("timeouts resume loading; destruction and room changes stop deferred resolu
   changed.room.id = "another-room"; changed.tick(); await settle();
   assert.equal(changed.resources.length, 1); assert.equal(changed.timers.size, 0);
 });
+
+test("live binding requires the same room store, player and video element", () => {
+  const live = samples.live;
+  for (const changed of [
+    live.replace("room.liveId", "other.liveId"),
+    live.replace("video.value.addEventListener", "other.value.addEventListener"),
+    live.replace("player.value.load()", "other.value.load()"),
+    live + live
+  ]) assert.equal(plugin.injectWechatLiveHooks(changed, "live", api()), changed);
+});

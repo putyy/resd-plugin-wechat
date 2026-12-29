@@ -3,9 +3,9 @@
     "stage": "response",
     "request": {
       "method": "GET",
-      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/FinderHome.publish.example.js",
+      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/flow.example.js",
       "host": "res.wx.qq.com",
-      "path": "/t/wx_fed/finder/web/web-finder/res/js/FinderHome.publish.example.js",
+      "path": "/t/wx_fed/finder/web/web-finder/res/js/flow.example.js",
       "headers": {}
     },
     "response": {
@@ -16,7 +16,10 @@
         ]
       },
       "contentType": "application/javascript",
-      "body": "const definition=component({__name:\"VideoPlayer\",props:{feed:{},active:{type:Boolean}},setup(p,{emit:emit}){const chosen=computed(()=>{var x;const{feed:f}=p;return{url:f.videoUrl}}),native=ref(video),player=ref(instance);tracker.video(native.value,()=>({}));[\"loadstart\",\"loadedmetadata\",\"durationchange\",\"progress\",\"canplaythrough\",\"play\",\"playing\",\"timeupdate\",\"waiting\",\"pause\",\"seeking\",\"ratechange\",\"ended\"].forEach(event=>{var current;(current=player.value)==null||current.on(event,()=>{var extra;valid()&&(emit(event))})});return{player:player.value,native:native.value}}});"
+      "body": "const definition=component({__name:\"VideoPlayer\",props:{feed:{},active:{type:Boolean}},setup(p,{expose:expose,emit:send}){const props=p,forward=send,chosen=computed(()=>({url:props.feed.videoUrl})),native=ref(video),player=ref(instance);tracker.video(native.value,()=>({}));[\"loadstart\",\"loadedmetadata\",\"canplaythrough\",\"play\",\"playing\",\"timeupdate\",\"pause\",\"ended\"].forEach(event=>{player.value?.on(event,()=>{valid()&&(valid()?(event===\"playing\"&&props.active&&({feedId:props.feed.id,spec:chosen.value.spec?.fileFormat}),forward(event)):player.value?.pause())})});return{player:player.value,native:native.value}}});"
+    },
+    "settings": {
+      "captureMode": "playback"
     }
   },
   "expected": {

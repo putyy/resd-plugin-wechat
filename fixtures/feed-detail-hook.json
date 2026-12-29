@@ -1,0 +1,30 @@
+{
+  "observation": {
+    "stage": "response",
+    "request": {
+      "method": "GET",
+      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/detail.example.js",
+      "host": "res.wx.qq.com",
+      "path": "/t/wx_fed/finder/web/web-finder/res/js/detail.example.js",
+      "headers": {}
+    },
+    "response": {
+      "statusCode": 200,
+      "headers": {
+        "Content-Type": [
+          "application/javascript"
+        ]
+      },
+      "contentType": "application/javascript",
+      "body": "function store(){async function select(item){if(query(\"oid\")&&item.id!==requested())return;const buf=cache.sessionBuffer;selected.value=new Feed(buf?{...item,sessionBuffer:buf}:item)}function local(id){const item=cache.feedObjectCacheQueue.get(id);return item?.id&&(select(item),true)}return{checkLocalData:local,checkStoreData:local,resetCommentDetail:async function(){const data=await getData();if(data)select(data)}}}"
+    },
+    "settings": {
+      "captureMode": "detail"
+    }
+  },
+  "expected": {
+    "resourceCount": 0,
+    "patchBodyContains": "window.__resdWechatObjects.report(item,\"detail\")",
+    "decision": "continue"
+  }
+}

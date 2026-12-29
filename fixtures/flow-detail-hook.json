@@ -1,0 +1,24 @@
+{
+  "observation": {
+    "stage": "response",
+    "settings": {"captureMode": "detail"},
+    "request": {
+      "method": "GET",
+      "host": "res.wx.qq.com",
+      "path": "/t/wx_fed/finder/web/web-finder/res/js/FinderHome.example.js",
+      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/FinderHome.example.js",
+      "headers": {}
+    },
+    "response": {
+      "statusCode": 200,
+      "headers": {"Content-Type": ["application/javascript"]},
+      "contentType": "application/javascript",
+      "body": "const definition=component({__name:\"FlowFeed\",setup(p,{emit:t}){const props=p,send=t;watch(()=>props.active,active=>{if(!active)send(\"reset\")});watch(()=>props.feed.videoUrl,()=>{});return()=>({ref_key:\"videoPlayerRef\",feed:props.feed,active:props.active})}});"
+    }
+  },
+  "expected": {
+    "resourceCount": 0,
+    "patchBodyContains": "window.__resdWechatObjects.report(post,\"detail\")",
+    "decision": "continue"
+  }
+}

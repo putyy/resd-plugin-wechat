@@ -1,0 +1,24 @@
+{
+  "observation": {
+    "stage": "response",
+    "settings": {"captureMode": "playback"},
+    "request": {
+      "method": "GET",
+      "host": "res.wx.qq.com",
+      "path": "/t/wx_fed/finder/web/web-finder/res/js/FinderHome.example.js",
+      "url": "https://res.wx.qq.com/t/wx_fed/finder/web/web-finder/res/js/FinderHome.example.js",
+      "headers": {}
+    },
+    "response": {
+      "statusCode": 200,
+      "headers": {"Content-Type": ["application/javascript"]},
+      "contentType": "application/javascript",
+      "body": "const definition=component({__name:\"VideoPlayer\",setup(p,{expose:x,emit:send}){const props=p,forward=send,$=computed(()=>({url:props.feed.videoUrl})),native=ref(video),player=ref(instance),blocked=ref(false),old=0;let current=1;tracker.video(native.value,()=>({}));[\"play\",\"playing\",\"pause\"].forEach(event=>{var temp;(temp=player.value)==null||temp.on(event,()=>{var el,s;if(valid()){if(event===\"play\"&&(blocked.value||!props.active||current===old)){(el=player.value)==null||el.pause();return}current!==old&&(event===\"playing\"&&props.active&&({feedId:props.feed.id,spec:(s=$.value.spec)==null?void 0:s.fileFormat}),forward(event))}})});return{retire(){current=old}}}});"
+    }
+  },
+  "expected": {
+    "resourceCount": 0,
+    "patchBodyContains": "window.__resdWechatPlayback.report(props.feed,$.value.url,native.value,player.value)",
+    "decision": "continue"
+  }
+}

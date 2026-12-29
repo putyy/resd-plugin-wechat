@@ -36,7 +36,8 @@ test("missing or malformed time never invents a date or drops the video", () => 
 test("playback requires one video, a stable identity and an actual player URL", () => {
   for (const payload of [null, [], {}, {...envelope, event: "play"}, {...envelope, feedId: ""},
     {...envelope, playbackUrl: "blob:example"}, {...envelope, objectDesc: {media: []}},
-    {...envelope, objectDesc: {media: [{mediaType: 9}]}},
+    {...envelope, objectDesc: {media: [{mediaType: 2, url: "https://example.com/image.jpg"}]}},
+    {...envelope, objectDesc: {mediaType: 9, media: [{mediaType: 4, url: "https://example.com/live.mp4"}]}},
     {...envelope, objectDesc: {media: [{}, {}]}}]) {
     assert.equal(observe(payload).resources.length, 0);
   }
